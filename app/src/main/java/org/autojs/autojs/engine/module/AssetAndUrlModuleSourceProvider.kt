@@ -106,7 +106,8 @@ class AssetAndUrlModuleSourceProvider(
     private fun loadFromFile(uri: URI, parent: URI?, validator: Any?): ModuleSource? {
         val inputStream = context.contentResolver.openInputStream(Uri.parse(uri.toString())) ?: return null
         return try {
-            createModuleSource(inputStream, uri, parent, validator)
+            val reader = InputStreamReader(inputStream, StandardCharsets.UTF_8).withIsolatedBindings()
+            ModuleSource(reader, null, uri, parent, validator)
         } catch (e: FileNotFoundException) {
             null.also { ScriptRuntime.popException(e.message) }
         }
@@ -124,12 +125,21 @@ class AssetAndUrlModuleSourceProvider(
             stream.read(it)
             stream.close()
         }
-        return if (isValidFile(bytes)) {
-            val clearText = decrypt(bytes, EncryptedScriptFileHeader.BLOCK_SIZE, bytes.size)
-            InputStreamReader(ByteArrayInputStream(clearText))
+        val source = if (isValidFile(bytes)) {
+            decrypt(bytes, EncryptedScriptFileHeader.BLOCK_SIZE, bytes.size)
         } else {
-            InputStreamReader(ByteArrayInputStream(bytes))
+            bytes
         }
+        val reader = InputStreamReader(ByteArrayInputStream(source))
+        return if (urlConnection.url.protocol == "file") reader.withIsolatedBindings() else reader
+    }
+
+    private fun Reader.withIsolatedBindings(): Reader {
+        // Rhino checks top-level declarations against the entry script through ModuleScope's prototype.
+        // Keep require in the outer ModuleScope so Rhino can resolve relative IDs.
+        val source = use { it.readText() }
+        val body = if (source.startsWith("#!")) "//" + source.substring(2) else source
+        return StringReader("(function (exports, module) {$body\n}).call(this, exports, module);")
     }
 
     companion object {
